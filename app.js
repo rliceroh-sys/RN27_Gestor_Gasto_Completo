@@ -145,15 +145,19 @@ async function refresh(){const[u,i]=await Promise.all([API.call("GET","users"),A
  S.debts=[];S.payments=[];try{const dd=await API.call("GET","debts");S.debts=dd.debts;S.payments=dd.payments}catch(e){}
  S.salaries={};try{(await API.call("GET","salaries")).list.forEach(x=>S.salaries[x.month]=Number(x.amount))}catch(e){}
  S.temps={};if(S.accts[S.me]&&S.accts[S.me].role==="admin"){try{(await API.call("GET","temp-passwords")).list.forEach(x=>S.temps[x.username]=x.temp_password)}catch(e){}}}
-async function doAuth(res){API.token=res.token;store.set("t",res.token);S.me=res.username;S.needSetup=false;await refresh();render()}
+async function doAuth(res){S.notice="";store.set(LAST_KEY,String(Date.now()));API.token=res.token;store.set("t",res.token);S.me=res.username;S.needSetup=false;await refresh();render()}
 async function init(){
  try{S.needSetup=(await API.call("GET","status")).needSetup}catch(e){$("#app").replaceChildren(h("div",{class:"card empty"},h("span",{},"🔌"),"No hay conexión con la base de datos. "+e.message));return}
  API.token=store.get("t");
+ // Si pasó más tiempo que el permitido desde la última actividad, la sesión guardada ya no sirve
+ const lastAct=Number(store.get(LAST_KEY));
+ if(API.token&&lastAct&&Date.now()-lastAct>IDLE_MS){API.token=null;store.set("t",null);try{await SB.auth.signOut()}catch(e){}S.notice="Tu sesión se cerró por inactividad."}
  if(API.token){try{S.me=(await API.call("GET","me")).username;await refresh()}catch(e){API.token=null;store.set("t",null);S.me=null}}
  S.acctsLoaded=true;render();
+ startIdleWatch();
  setInterval(async()=>{if(S.me&&!document.hidden&&!$("#modal").classList.contains("open")){try{await refresh();render()}catch(e){}}},6000);
 }
-function logout(){API.call("POST","logout").catch(()=>{});API.token=null;store.set("t",null);S.me=null;S.tab="inicio";render()}
+function logout(msg){API.call("POST","logout").catch(()=>{});API.token=null;store.set("t",null);S.me=null;S.tab="inicio";S.notice=msg||"";render()}
 
 /* ======================================================================
    SECCIÓN 7 — VENTANA EMERGENTE (MODAL)
@@ -204,7 +208,7 @@ function viewLogin(){
  const u=h("input",{placeholder:"Usuario",autocapitalize:"none",autocomplete:"username"}),p=h("input",{type:"password",placeholder:"Contraseña",autocomplete:"current-password"}),err=h("div",{class:"err"});
  const go=async()=>{try{await doAuth(await API.call("POST","login",{username:clean(u.value),password:p.value}))}catch(e){err.textContent=e.message}};
  [u,p].forEach(i=>i.addEventListener("keydown",e=>{if(e.key==="Enter")go()}));
- return h("div",{class:"card login"},brand(),h("p",{class:"k"},"Entra con tu usuario y contraseña"),fld("Usuario",u),fld("Contraseña",p),err,h("button",{class:"pri",onclick:go},"Entrar"));
+ return h("div",{class:"card login"},brand(),h("p",{class:"k"},"Entra con tu usuario y contraseña"),S.notice?h("div",{class:"notice"},S.notice):null,fld("Usuario",u),fld("Contraseña",p),err,h("button",{class:"pri",onclick:go},"Entrar"));
 }
 
 /* ======================================================================
@@ -454,6 +458,50 @@ function openHistory(d){
    h("div",{style:"margin-top:12px"},h("button",{class:"pri",onclick:closeModal},"Cerrar")));
  };
  draw();openModal(box);
+}
+
+/* ======================================================================
+   SECCIÓN 16 — CIERRE AUTOMÁTICO DE SESIÓN POR INACTIVIDAD
+   Si no tocas la app durante SESSION_MINUTES (por defecto 15), te avisa y
+   cierra la sesión. Se cambia en config.js:  SESSION_MINUTES: 15
+   startIdleWatch() vigila la actividad; idleTick() corre cada segundo;
+   showIdleWarning() muestra el aviso "¿Sigues ahí?" con cuenta regresiva.
+   ====================================================================== */
+const IDLE_MIN=Number(CFG.SESSION_MINUTES)>0?Number(CFG.SESSION_MINUTES):15;
+const IDLE_MS=IDLE_MIN*60000, WARN_MS=Math.min(60000,IDLE_MS/3);
+const LAST_KEY="rn27_last_activity";
+let lastTouch=0,idleStarted=false;
+
+function touch(){                       // se llama cuando la persona usa la app
+ if(!S.me||S.idleWarn)return;           // durante el aviso solo cuenta el botón "Seguir conectado"
+ const n=Date.now();if(n-lastTouch<1000)return;
+ lastTouch=n;store.set(LAST_KEY,String(n));
+}
+function keepAlive(){S.idleWarn=false;lastTouch=0;store.set(LAST_KEY,String(Date.now()));closeModal()}
+
+function showIdleWarning(){
+ S.idleWarn=true;
+ const sec=h("b",{},"");S.idleSec=sec;
+ openModal(h("div",{style:"text-align:center"},h("h2",{},"⏳ ¿Sigues ahí?"),
+  h("p",{class:"k"},"Por seguridad, tu sesión se cerrará por inactividad en ",sec," segundos."),
+  h("div",{class:"row2",style:"margin-top:12px"},h("button",{class:"ghost",onclick:()=>{S.idleWarn=false;closeModal();logout()}},"Salir ahora"),h("button",{class:"pri",onclick:keepAlive},"Seguir conectado"))));
+}
+
+function idleTick(){
+ if(!S.me)return;
+ const last=Number(store.get(LAST_KEY))||Date.now(),idle=Date.now()-last;
+ if(idle>=IDLE_MS){S.idleWarn=false;closeModal();logout("Tu sesión se cerró por inactividad.");return}
+ if(S.idleWarn&&!$("#modal").classList.contains("open")){keepAlive();return}   // cerró el aviso tocando fuera = sigue activo
+ if(idle>=IDLE_MS-WARN_MS&&!S.idleWarn)showIdleWarning();
+ if(S.idleWarn&&S.idleSec)S.idleSec.textContent=Math.max(0,Math.ceil((IDLE_MS-idle)/1000));
+}
+
+function startIdleWatch(){
+ if(idleStarted)return;idleStarted=true;
+ if(!store.get(LAST_KEY))store.set(LAST_KEY,String(Date.now()));
+ ["click","keydown","touchstart","scroll","mousemove"].forEach(ev=>window.addEventListener(ev,touch,{passive:true,capture:true}));
+ document.addEventListener("visibilitychange",()=>{if(!document.hidden)idleTick()});
+ setInterval(idleTick,1000);
 }
 
 /* ======================================================================
