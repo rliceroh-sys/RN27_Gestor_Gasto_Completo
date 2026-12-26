@@ -4,7 +4,7 @@
    ====================================================================== */
 const $=s=>document.querySelector(s);
 const fmt=n=>new Intl.NumberFormat("es-CO",{style:"currency",currency:"COP",maximumFractionDigits:0}).format(n||0);
-const ICON={Arriendo:"🏠",Servicios:"💡","Internet / Celular":"📱","Cuotas / Deudas":"💳",Seguros:"🛡️",Colegio:"🎒",Comida:"🍔",Transporte:"🚌",Mercado:"🛒",Salud:"💊",Ocio:"🎉",Ropa:"👕",Bolsillo:"👛",Meta:"🎯",Emergencia:"🆘",Otro:"📌"};
+const ICON={"Pago de deudas":"💳",Arriendo:"🏠",Servicios:"💡","Internet / Celular":"📱","Cuotas / Deudas":"💳",Seguros:"🛡️",Colegio:"🎒",Comida:"🍔",Transporte:"🚌",Mercado:"🛒",Salud:"💊",Ocio:"🎉",Ropa:"👕",Bolsillo:"👛",Meta:"🎯",Emergencia:"🆘",Otro:"📌"};
 const CATS={fijo:["Arriendo","Servicios","Internet / Celular","Cuotas / Deudas","Seguros","Colegio","Otro"],diario:["Comida","Transporte","Mercado","Salud","Ocio","Ropa","Otro"],ahorro:["Bolsillo","Meta","Emergencia","Otro"]};
 const TIPO={fijo:"Fijo",diario:"Diario",ahorro:"Ahorro"};
 /* ======================================================================
@@ -17,7 +17,7 @@ const brand=()=>h("div",{class:"logo"},h("img",{src:LOGOICON,width:84,height:84,
    SECCIÓN 3 — ESTADO DE LA APP (S)
    Aquí se guarda todo lo que la app tiene en memoria: usuarios, gastos, salarios, mes elegido, pestaña activa.
    ====================================================================== */
-const S={salaries:{},db:null,pAdmin:false,accts:{},items:[],me:null,tab:"inicio",month:new Date().toISOString().slice(0,7),ready:false,acctsLoaded:false};
+const S={debts:[],payments:[],salaries:{},db:null,pAdmin:false,accts:{},items:[],me:null,tab:"inicio",month:new Date().toISOString().slice(0,7),ready:false,acctsLoaded:false};
 
 /* ======================================================================
    SECCIÓN 4 — FUNCIONES DE APOYO
@@ -75,6 +75,16 @@ const API={token:null,async call(method,path,body){
  // Datos de la persona que tiene la sesión
  if(k==="GET me")return await getMe();
 
+
+ // Deudas: listar deudas y pagos del usuario
+ if(k==="GET debts")return{debts:E(await SB.from("debts").select("*").order("created")),payments:E(await SB.from("debt_payments").select("*").order("date",{ascending:false}))};
+ // Deudas: crear una deuda nueva
+ if(k==="POST debts"){const me=await getMe();E(await SB.from("debts").insert({uid:me.username,name:body.name,kind:body.kind,total:body.total,cuota:body.cuota}));return{ok:true}}
+ // Deudas: registrar un pago
+ if(k==="POST debt-payments"){const me=await getMe();E(await SB.from("debt_payments").insert({uid:me.username,debt_id:body.debt_id,amount:body.amount,date:body.date,note:body.note||null}));return{ok:true}}
+ // Deudas: eliminar una deuda (con todos sus pagos) o un pago
+ if(m=path.match(/^debts\/([\w-]+)$/)){if(method==="DELETE"){E(await SB.from("debts").delete().eq("id",m[1]));return{ok:true}}}
+ if(m=path.match(/^debt-payments\/([\w-]+)$/)){if(method==="DELETE"){E(await SB.from("debt_payments").delete().eq("id",m[1]));return{ok:true}}}
  // Salario: listar los salarios guardados del usuario
  if(k==="GET salaries")return{list:E(await SB.from("salaries").select("month,amount"))};
  // Salario: guardar o cambiar el salario de un mes
@@ -132,6 +142,7 @@ async function act(fn){try{await fn();await refresh();render()}catch(e){alert(e.
 const mk=async(pw)=>{const salt=rnd(12);return{salt,hash:await sha(salt+pw)}};
 
 async function refresh(){const[u,i]=await Promise.all([API.call("GET","users"),API.call("GET","items")]);S.accts={};u.users.forEach(x=>S.accts[x.username]={name:x.name,role:x.role});S.items=i.items;
+ S.debts=[];S.payments=[];try{const dd=await API.call("GET","debts");S.debts=dd.debts;S.payments=dd.payments}catch(e){}
  S.salaries={};try{(await API.call("GET","salaries")).list.forEach(x=>S.salaries[x.month]=Number(x.amount))}catch(e){}
  S.temps={};if(S.accts[S.me]&&S.accts[S.me].role==="admin"){try{(await API.call("GET","temp-passwords")).list.forEach(x=>S.temps[x.username]=x.temp_password)}catch(e){}}}
 async function doAuth(res){API.token=res.token;store.set("t",res.token);S.me=res.username;S.needSetup=false;await refresh();render()}
@@ -160,12 +171,12 @@ function render(){
  if(!S.acctsLoaded)return;
  if(S.needSetup)return app.replaceChildren(viewSetup());
  if(!S.me)return app.replaceChildren(viewLogin());
- const tabs=[["inicio","🏠","Inicio"],["fijo","📅","Fijos"],["diario","🧾","Diarios"],["ahorro","🐷","Ahorros"],["mas","⚙️","Más"]];
- let body=S.tab==="inicio"?viewHome():S.tab==="mas"?viewMore():viewType(S.tab);
+ const tabs=[["inicio","🏠","Inicio"],["fijo","📅","Fijos"],["diario","🧾","Diarios"],["ahorro","🐷","Ahorros"],["deuda","💳","Deudas"],["mas","⚙️","Más"]];
+ let body=S.tab==="inicio"?viewHome():S.tab==="mas"?viewMore():S.tab==="deuda"?viewDebts():viewType(S.tab);
  app.replaceChildren(
   h("div",{class:"top"},h("img",{src:LOGOICON,width:40,height:40,alt:"RN27"}),h("div",{style:"flex:1"},h("div",{class:"k"},"Hola 👋"),h("h1",{style:"font-size:22px"},nameOf(S.me))),monthNav()),
   body,
-  h("button",{class:"fab",onclick:()=>openAdd(S.tab in CATS?S.tab:"diario"),"aria-label":"Agregar"},"+"),
+  h("button",{class:"fab",onclick:()=>S.tab==="deuda"?openDebt():openAdd(S.tab in CATS?S.tab:"diario"),"aria-label":"Agregar"},"+"),
   h("nav",{},h("div",{},tabs.map(([k,i,l])=>h("button",{class:S.tab===k?"on":"",onclick:()=>{S.tab=k;render();window.scrollTo(0,0)}},h("span",{},i),l))))
  );
 }
@@ -205,6 +216,7 @@ const sum=t=>S.items.filter(i=>i.type===t&&inMonth(i)).reduce((a,i)=>a+Number(i.
 function viewHome(){
  const f=sum("fijo"),d=sum("diario"),a=sum("ahorro");
  const cats={};S.items.filter(i=>inMonth(i)&&i.type!=="ahorro").forEach(i=>cats[i.cat]=(cats[i.cat]||0)+Number(i.amount||0));
+ if(debtPaidIn(S.month)>0)cats["Pago de deudas"]=debtPaidIn(S.month);
  const cl=Object.entries(cats).sort((x,y)=>y[1]-x[1]),mx=cl[0]?.[1]||1;
  const pend=S.items.filter(i=>i.type==="fijo"&&inMonth(i)&&!i.paid);
  const recent=S.items.filter(inMonth).sort((a,b)=>b.ts-a.ts).slice(0,5);
@@ -327,7 +339,7 @@ function openChangePw(){
 }
 /* ======================================================================
    SECCIÓN 14 — SALARIO (nuevo)
-   Fórmula:  Te queda = Salario − Gastos fijos − Gastos diarios − Ahorros
+   Fórmula:  Te queda = Salario − Fijos − Diarios − Ahorros − Pagos de deudas
    salaryFor() busca el salario del mes (o el último que registraste antes).
    heroCard() dibuja la tarjeta verde. openSalary() abre la ventana para editarlo.
    ====================================================================== */
@@ -338,9 +350,10 @@ function salaryFor(month){
 
 function heroCard(f,d,a){
  const sal=salaryFor(S.month);
- const chips=h("div",{class:"chips"},chip("📅 Fijos",fmt(f)),chip("🧾 Diarios",fmt(d)),chip("🐷 Ahorrado",fmt(a)));
- if(!sal)return h("div",{class:"card hero"},h("div",{class:"k"},"Gastado este mes"),h("div",{class:"big"},fmt(f+d)),chips,h("button",{class:"salbtn",onclick:openSalary},"💵 Registrar mi salario"));
- const used=f+d+a,left=sal-used,pct=Math.min(100,Math.round(used/sal*100));
+ const p=debtPaidIn(S.month);
+ const chips=h("div",{class:"chips"},chip("📅 Fijos",fmt(f)),chip("🧾 Diarios",fmt(d)),chip("🐷 Ahorrado",fmt(a)),S.debts.length?chip("💳 Deudas",fmt(p)):null);
+ if(!sal)return h("div",{class:"card hero"},h("div",{class:"k"},"Gastado este mes"),h("div",{class:"big"},fmt(f+d+p)),chips,h("button",{class:"salbtn",onclick:openSalary},"💵 Registrar mi salario"));
+ const used=f+d+a+p,left=sal-used,pct=Math.min(100,Math.round(used/sal*100));
  return h("div",{class:"card hero"},
   h("div",{class:"herotop"},h("div",{class:"k"},"Te queda este mes"),h("button",{class:"salbtn",onclick:openSalary},"✏️ Salario")),
   h("div",{class:"big"+(left<0?" over":"")},fmt(left)),
@@ -355,11 +368,93 @@ function openSalary(){
  const label=new Date(S.month+"-01T12:00:00").toLocaleDateString("es-CO",{month:"long",year:"numeric"});
  const save=async v=>{try{await API.call("PUT","salary",{month:S.month,amount:v});await refresh()}catch(e){err.textContent=e.message;return}closeModal();render()};
  openModal(h("div",{},h("h2",{},"💵 Mi salario"),
-  h("p",{class:"k"},"Salario mensual desde "+label+". Se aplica a este mes y a los siguientes hasta que lo cambies. Te queda = salario − fijos − diarios − ahorros."),
+  h("p",{class:"k"},"Salario mensual desde "+label+". Se aplica a este mes y a los siguientes hasta que lo cambies. Te queda = salario − fijos − diarios − ahorros − pagos de deudas."),
   inp,err,
   h("div",{class:"row2"},h("button",{class:"ghost",onclick:closeModal},"Cancelar"),h("button",{class:"pri",onclick:()=>{const v=Number(inp.value);if(!(v>0)){err.textContent="Escribe un valor mayor a 0.";return}save(v)}},"Guardar")),
   cur?h("p",{style:"text-align:center"},h("button",{class:"sm ghost danger",onclick:()=>{if(confirm("¿Quitar el salario desde este mes?"))save(0)}},"Quitar salario")):null));
  setTimeout(()=>inp.focus(),50)}
+
+/* ======================================================================
+   SECCIÓN 15 — DEUDAS (tarjetas de crédito, préstamos bancarios)
+   Cada deuda tiene un valor total. Cada pago que registras lo va descontando:
+        Debes = Total de la deuda − suma de pagos
+   Los pagos del mes también se restan de "Te queda este mes" en Inicio.
+   viewDebts() = pestaña; debtCard() = cada deuda; openDebt() = crear deuda;
+   openPay() = registrar un pago; openHistory() = ver / borrar pagos.
+   ====================================================================== */
+const KIND={tarjeta:["💳","Tarjeta de crédito","Tarjeta"],prestamo:["🏦","Préstamo bancario","Préstamo"],otro:["📌","Otra deuda","Otra"]};
+const paidOf=id=>S.payments.filter(p=>p.debt_id===id).reduce((a,p)=>a+Number(p.amount),0);
+const debtPaidIn=m=>S.payments.filter(p=>(p.date||"").slice(0,7)===m&&S.debts.some(d=>d.id===p.debt_id)).reduce((a,p)=>a+Number(p.amount),0);
+
+function viewDebts(){
+ const total=S.debts.reduce((a,d)=>a+Number(d.total),0),paid=S.debts.reduce((a,d)=>a+paidOf(d.id),0);
+ const pct=total?Math.min(100,Math.round(paid/total*100)):0;
+ return h("div",{},
+  h("div",{class:"card hero"},h("div",{class:"k"},"Total que debes"),h("div",{class:"big"},fmt(Math.max(0,total-paid))),
+   h("div",{class:"k"},"Pagado "+fmt(paid)+" de "+fmt(total)+" · "+pct+"%"),h("div",{class:"hbar"},h("i",{style:"width:"+pct+"%"}))),
+  S.debts.length?S.debts.map(debtCard):h("div",{class:"card"},empty("💳","Aún no tienes deudas registradas. Toca el + para agregar una.")));
+}
+
+function debtCard(d){
+ const paid=paidOf(d.id),total=Number(d.total),left=Math.max(0,total-paid),pct=Math.min(100,Math.round(paid/total*100)),done=left<=0;
+ const[ic,lb]=KIND[d.kind]||KIND.otro;
+ return h("div",{class:"card"},
+  h("div",{class:"item",style:"border:0;padding-top:0"},h("div",{class:"ic"},ic),
+   h("div",{class:"grow"},h("b",{},d.name),h("span",{class:"k"},lb+(d.cuota?" · Cuota "+fmt(d.cuota):""))),
+   h("div",{style:"text-align:right"},h("div",{class:"k"},done?"Pagada":"Debes"),h("div",{class:"amt "+(done?"pos":"neg")},done?"✅ $ 0":fmt(left)))),
+  h("div",{class:"bar"},h("i",{style:"width:"+pct+"%"})),
+  h("div",{class:"k",style:"margin:6px 0 10px"},"Pagado "+fmt(paid)+" de "+fmt(total)+" ("+pct+"%)"),
+  h("div",{class:"debtbtns"},
+   done?null:h("button",{class:"pri",onclick:()=>openPay(d)},"💵 Pagar"),
+   h("button",{onclick:()=>openHistory(d)},"📜 Historial"),
+   h("button",{class:"ghost danger small",onclick:()=>{if(confirm("¿Eliminar la deuda «"+d.name+"» y todos sus pagos?"))act(()=>API.call("DELETE","debts/"+d.id))}},"🗑")));
+}
+
+function openDebt(){
+ let kind="tarjeta";
+ const name=h("input",{placeholder:"Nombre (ej. Tarjeta Bancolombia)"}),total=h("input",{class:"amtin",type:"number",inputmode:"numeric",placeholder:"$ 0"}),
+  cuota=h("input",{type:"number",inputmode:"numeric",placeholder:"Cuota mensual (opcional)"}),err=h("div",{class:"err"}),seg=h("div",{class:"seg"});
+ const draw=()=>seg.replaceChildren(...Object.entries(KIND).map(([k,v])=>h("button",{class:k===kind?"on":"",onclick:()=>{kind=k;draw()}},v[0]+" "+v[2])));
+ draw();
+ openModal(h("div",{},h("h2",{},"Agregar deuda"),seg,
+  h("div",{class:"k",style:"text-align:center"},"¿Cuánto debes hoy en total?"),total,h("div",{style:"height:10px"}),name,h("div",{style:"height:10px"}),cuota,err,
+  h("div",{class:"row2",style:"margin-top:10px"},h("button",{class:"ghost",onclick:closeModal},"Cancelar"),h("button",{class:"pri",onclick:async()=>{
+   const t=Number(total.value),c=cuota.value?Number(cuota.value):null;
+   if(!name.value.trim()||!(t>0)){err.textContent="Escribe el nombre y cuánto debes.";return}
+   if(c!==null&&!(c>0)){err.textContent="La cuota debe ser mayor a 0.";return}
+   try{await API.call("POST","debts",{name:name.value.trim(),kind,total:t,cuota:c});await refresh()}catch(e){err.textContent=e.message;return}
+   S.tab="deuda";closeModal();render()}},"Guardar"))));
+ setTimeout(()=>total.focus(),50);
+}
+
+function openPay(d){
+ const left=Math.max(0,Number(d.total)-paidOf(d.id));
+ const today=new Date().toISOString().slice(0,10);
+ const amt=h("input",{class:"amtin",type:"number",inputmode:"numeric",placeholder:"$ 0",value:Math.min(Number(d.cuota)||left,left)||""}),
+  date=h("input",{type:"date",value:today}),note=h("input",{placeholder:"Nota (opcional)"}),err=h("div",{class:"err"});
+ openModal(h("div",{},h("h2",{},"Pagar: "+d.name),h("p",{class:"k"},"Debes "+fmt(left)+". El pago se descuenta de la deuda y de tu salario del mes."),
+  amt,h("div",{style:"height:10px"}),fld("Fecha del pago",date),note,err,
+  h("div",{class:"row2",style:"margin-top:10px"},h("button",{class:"ghost",onclick:closeModal},"Cancelar"),h("button",{class:"pri",onclick:async()=>{
+   const v=Number(amt.value);
+   if(!(v>0)){err.textContent="Escribe el valor del pago.";return}
+   if(v>left+0.001){err.textContent="El pago supera lo que debes ("+fmt(left)+").";return}
+   try{await API.call("POST","debt-payments",{debt_id:d.id,amount:v,date:date.value,note:note.value.trim()});await refresh()}catch(e){err.textContent=e.message;return}
+   closeModal();render()}},"Registrar pago"))));
+ setTimeout(()=>amt.focus(),50);
+}
+
+function openHistory(d){
+ const box=h("div",{});
+ const draw=()=>{
+  const list=S.payments.filter(p=>p.debt_id===d.id).sort((a,b)=>(b.date||"").localeCompare(a.date||""));
+  box.replaceChildren(h("h2",{},"Pagos de "+d.name),
+   ...(list.length?list.map(p=>h("div",{class:"item"},h("div",{class:"ic"},"💵"),
+    h("div",{class:"grow"},h("b",{},fmt(p.amount)),h("span",{class:"k"},new Date(p.date+"T12:00:00").toLocaleDateString("es-CO",{day:"numeric",month:"short",year:"numeric"})+(p.note?" · "+p.note:""))),
+    h("button",{class:"sm ghost danger",onclick:async()=>{if(!confirm("¿Eliminar este pago? La deuda volverá a subir."))return;try{await API.call("DELETE","debt-payments/"+p.id);await refresh();render();draw()}catch(e){alert(e.message)}}},"🗑"))):[empty("📜","Aún no hay pagos.")]),
+   h("div",{style:"margin-top:12px"},h("button",{class:"pri",onclick:closeModal},"Cerrar")));
+ };
+ draw();openModal(box);
+}
 
 /* ======================================================================
    ARRANQUE — esta línea enciende la app
